@@ -1,0 +1,207 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  # Every commit to main is checked too, the release workflow's formula bumps
+  # included: those come from the Solidafy Automation app, which the org rulesets
+  # let write main without a pull request.
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# Least privilege: nothing here writes anything.
+permissions:
+  contents: read
+
+# No fork builds. This repository is public, so anyone can fork it and open a pull
+# request. No job runs a fork's code: each job runs only for a pull request whose
+# head is this repository (or a push to main), and Branch Protection fails a pull
+# request whose checks did not run, so a fork's change cannot merge unchecked. A
+# maintainer who wants a fork's change pushes it to a branch here. Nothing here uses
+# pull_request_target or workflow_run, and no job is given a secret.
+#
+# This repository is public, so, as in solidafy/cli-releases, it cannot call the
+# reusable workflows in the private solidafy/.github, does not receive the
+# organisation's GITLEAKS_LICENSE secret, and is not served by the organisation's
+# runner groups. Everything runs on GitHub's hosted runners, which are free for a
+# public repository: Linux only, x86_64 and arm64.
+
+env:
+  GITLEAKS_VERSION: 8.30.1
+  # From gitleaks_8.30.1_checksums.txt of the same release.
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+  # The version and digest reusable-sast.yaml pins; bump them together with it.
+  ZIZMOR_VERSION: v1.30.1
+  ZIZMOR_SHA256: e65324f4430c2717591937edcec90ccbefaf14c174f8ec9415e03ca875b46e1a
+
+jobs:
+  # The formula as a customer's Homebrew reads it: brew style, brew audit --strict
+  # --online, brew install from the published release, brew test, and the installed
+  # binary reporting the formula's version (.github/scripts/check-formula.sh). On
+  # Linux x86_64 and arm64; macOS is not checked here, since macOS runners are kept
+  # for agent-app releases, and its two builds come from the same release and
+  # SHA256SUMS as these.
+  formula:
+    name: Formula (Linux ${{ matrix.arch }})
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      # homebrew/brew, pinned to one multi-arch image index so every run checks
+      # with the same Homebrew. Update the digest deliberately.
+      BREW_IMAGE: homebrew/brew@sha256:b0072bfdebf5934ae24b93b44a1928a88057399b3283ffa0177bb86084fdedfd
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the formula with Homebrew
+        run: |
+          docker run --rm \
+            -e HOMEBREW_NO_AUTO_UPDATE=1 -e HOMEBREW_NO_ANALYTICS=1 -e HOMEBREW_NO_ENV_HINTS=1 \
+            -v "$GITHUB_WORKSPACE:/tap:ro" \
+            "$BREW_IMAGE" bash /tap/.github/scripts/check-formula.sh /tap
+
+  secret-scan:
+    # gitleaks, per compliance procedure PROC-SS-001.
+    name: Secret Scan
+    # Every push to main (the release app's formula commits, which no pull request
+    # reviews, included) and every pull request from this repository; fork pull
+    # requests are never built here (see the top of this file).
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    # Branch Protection gates merges on this, so a hang would block every merge
+    # until GitHub's 6-hour default fires. A scan of this history takes seconds.
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The scan never pushes, and it walks the new commits' history,
+          # so it needs neither a usable credential nor a shallow clone.
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install gitleaks
+        run: |
+          asset="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          dir="$RUNNER_TEMP/gitleaks"
+          mkdir -p "$dir"
+          cd "$dir"
+          curl -fsSL --retry 3 -o "$asset" "$base/$asset"
+          curl -fsSL --retry 3 -o checksums.txt "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          # The release's checksums file must still name the pinned hash, and
+          # the download must match it.
+          grep -Fqx "${GITLEAKS_SHA256}  ${asset}" checksums.txt
+          echo "${GITLEAKS_SHA256}  ${asset}" | sha256sum --check --strict
+          tar -xzf "$asset" gitleaks
+          echo "$dir" >>"$GITHUB_PATH"
+
+      # A pull request's own commits, or the commits a push to main added. A push
+      # that created the branch has no earlier commit, so its whole history is
+      # scanned.
+      - name: Scan the new commits
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            range="${PR_BASE}..${PR_HEAD}"
+          elif [ -z "$PUSH_BEFORE" ] || [ "$PUSH_BEFORE" = 0000000000000000000000000000000000000000 ]; then
+            range="$PUSH_AFTER"
+          else
+            range="${PUSH_BEFORE}..${PUSH_AFTER}"
+          fi
+          gitleaks git --redact --verbose --log-opts="$range" .
+
+      - name: Scan the current files
+        run: gitleaks dir --redact --verbose .
+
+  sast:
+    # The repository holds a Ruby formula, a shell script and GitHub Actions
+    # workflows; of the shared workflow's scanners zizmor is the one that applies. It fails on a high
+    # finding, the shared workflow's threshold, but on any such finding in the
+    # repository rather than only on new ones.
+    name: SAST
+    # Every push to main (the release app's formula commits, which no pull request
+    # reviews, included) and every pull request from this repository; fork pull
+    # requests are never built here (see the top of this file).
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install zizmor
+        run: |
+          asset="zizmor-x86_64-unknown-linux-gnu.tar.gz"
+          dir="$RUNNER_TEMP/zizmor"
+          mkdir -p "$dir"
+          cd "$dir"
+          curl -fsSL --retry 3 -o "$asset" "https://github.com/zizmorcore/zizmor/releases/download/${ZIZMOR_VERSION}/${asset}"
+          echo "${ZIZMOR_SHA256}  ${asset}" | sha256sum --check --strict
+          tar -xzf "$asset" zizmor
+          echo "$dir" >>"$GITHUB_PATH"
+
+      - name: zizmor scan
+        env:
+          # Online audits (known-vulnerable actions, impostor commits) read
+          # public action repositories through the API.
+          GH_TOKEN: ${{ github.token }}
+        run: zizmor --min-severity high .
+
+  # The single required status check next to Solidafy Code Review. It lists
+  # every other job, and reads their results directly: at step level
+  # `failure()` only sees this job's own earlier steps, of which there are none.
+  # It runs no code from the pull request, so it runs for a fork's as well, and
+  # fails it: the formula check did not run there.
+  branch-protection:
+    name: Branch Protection
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs:
+      - secret-scan
+      - sast
+      - formula
+    if: always()
+    permissions: {}
+    steps:
+      # failure or cancelled fails; on a pull request the formula check must also
+      # have succeeded, so a skipped one (a fork's) fails too.
+      - if: >-
+          ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') ||
+          (github.event_name == 'pull_request' && needs.formula.result != 'success') }}
+        env:
+          RESULTS: ${{ join(needs.*.result, ', ') }}
+        run: |
+          echo "Branch protection failed: needs results = ${RESULTS}"
+          echo "A pull request from a fork is not built here; push the change to a branch of this repository."
+          exit 1
