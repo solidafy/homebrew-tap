@@ -2,29 +2,29 @@
 class Solidafy < Formula
   desc "Manage Solidafy projects: pipelines, dashboards, queries and AI agent setup"
   homepage "https://github.com/solidafy/cli-releases"
-  version "0.3.0"
+  version "0.3.1"
 
   on_macos do
     on_arm do
-      url "https://github.com/solidafy/cli-releases/releases/download/cli-v0.3.0/solidafy-darwin-arm64"
-      sha256 "66a928a1b0c48ce19c1c5d6d94c65e8f8148099c96b430ef0e1441011c1f72c8"
+      url "https://github.com/solidafy/cli-releases/releases/download/cli-v0.3.1/solidafy-darwin-arm64"
+      sha256 "20d62d77b20dbc774d843e200f8163fc555a6bb103d72a966339b84ec1fa48ca"
     end
 
     on_intel do
-      url "https://github.com/solidafy/cli-releases/releases/download/cli-v0.3.0/solidafy-darwin-x64"
-      sha256 "4df0d0532c9099fa47b401a291819d9bed1e7f93bb81af6558e9c9ff518a491d"
+      url "https://github.com/solidafy/cli-releases/releases/download/cli-v0.3.1/solidafy-darwin-x64"
+      sha256 "7ae1a2a0d24e9f5dcba73faf612ca89574847f664bb989549d85c1486bab4bdd"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/solidafy/cli-releases/releases/download/cli-v0.3.0/solidafy-linux-arm64"
-      sha256 "4c167d5f5f1c8a88a2d23f85efc5803bfbc7266dc080459e8bdce1fb2bb22134"
+      url "https://github.com/solidafy/cli-releases/releases/download/cli-v0.3.1/solidafy-linux-arm64"
+      sha256 "38de8fa71ee033faad0b9852e5a8f7a250970036b437e1cde2fb6ff6d5f3662b"
     end
 
     on_intel do
-      url "https://github.com/solidafy/cli-releases/releases/download/cli-v0.3.0/solidafy-linux-x64"
-      sha256 "9b29bfeceec11f2cca5bd73aaa9ad5129033bb9ae756d2b9b170a8aee0c890c3"
+      url "https://github.com/solidafy/cli-releases/releases/download/cli-v0.3.1/solidafy-linux-x64"
+      sha256 "c3097b5a55deae91947b191fbe76d3efcd594bfa987bb9243929d8e895907783"
     end
   end
 
