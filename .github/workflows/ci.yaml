@@ -82,8 +82,10 @@ jobs:
   secret-scan:
     # gitleaks, per compliance procedure PROC-SS-001.
     name: Secret Scan
-    # Fork pull requests are never built here (see the top of this file).
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    # Every push to main (the release app's formula commits, which no pull request
+    # reviews, included) and every pull request from this repository; fork pull
+    # requests are never built here (see the top of this file).
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     # Branch Protection gates merges on this, so a hang would block every merge
     # until GitHub's 6-hour default fires. A scan of this history takes seconds.
@@ -94,7 +96,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The scan never pushes, and it walks the pull request's own commits,
+          # The scan never pushes, and it walks the new commits' history,
           # so it needs neither a usable credential nor a shallow clone.
           persist-credentials: false
           fetch-depth: 0
@@ -115,11 +117,25 @@ jobs:
           tar -xzf "$asset" gitleaks
           echo "$dir" >>"$GITHUB_PATH"
 
-      - name: Scan the pull request's commits
+      # A pull request's own commits, or the commits a push to main added. A push
+      # that created the branch has no earlier commit, so its whole history is
+      # scanned.
+      - name: Scan the new commits
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: gitleaks git --redact --verbose --log-opts="${BASE_SHA}..${HEAD_SHA}" .
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            range="${PR_BASE}..${PR_HEAD}"
+          elif [ -z "$PUSH_BEFORE" ] || [ "$PUSH_BEFORE" = 0000000000000000000000000000000000000000 ]; then
+            range="$PUSH_AFTER"
+          else
+            range="${PUSH_BEFORE}..${PUSH_AFTER}"
+          fi
+          gitleaks git --redact --verbose --log-opts="$range" .
 
       - name: Scan the current files
         run: gitleaks dir --redact --verbose .
@@ -130,8 +146,10 @@ jobs:
     # finding, the shared workflow's threshold, but on any such finding in the
     # repository rather than only on new ones.
     name: SAST
-    # Fork pull requests are never built here (see the top of this file).
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    # Every push to main (the release app's formula commits, which no pull request
+    # reviews, included) and every pull request from this repository; fork pull
+    # requests are never built here (see the top of this file).
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
